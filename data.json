@@ -38,6 +38,16 @@
      "name": "LEARN HTML",
      "desc": "build a system while learning",
      "url": "/learn-html"
+    },
+    {
+     "name": "Train Electronics",
+     "desc": "build a electronics with logic gates",
+     "url": "https://tinyurl.com/trainelectronics"
+    },
+    {
+     "name": "Binary World",
+     "desc": "Binary World is a grid based digital logic builder. Blocks occupy cells, connect automatically through compatible adjacent ports, and are evaluated by the simulation.",
+     "url": "https://cardhollow.github.io/binaryworld/"
     }
   ]
 }
