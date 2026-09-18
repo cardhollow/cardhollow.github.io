@@ -5,6 +5,11 @@
   },
   "data": [
     {
+      "name": "SGML",
+      "desc": "SGML VIEWER",
+      "url": "https://tinyurl.com/linazasite/sgml"
+    },
+    {
       "name": "Task Giver",
       "desc": "Gives you task about java and other langauges",
       "url": "https://tinyurl.com/taskgiver"
