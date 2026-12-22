@@ -1,13 +1,13 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OneCompiler</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; font: 14px system-ui; }
-  iframe { display: block; width: 100%; height: 100%; border: 0; }
-  #wait { position: fixed; inset: 0; display: grid; place-items: center; background: #1b1b1b; color: #eee; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #1b1b1b; font: 14px system-ui, sans-serif; }
+  #oc { display: block; width: 100%; height: 100%; border: 0; }
+  #wait { position: fixed; inset: 0; display: grid; place-items: center; background: #1b1b1b; color: #eee; z-index: 2; }
   #wait[hidden] { display: none; }
 </style>
 </head>
@@ -16,61 +16,218 @@
 <div id="wait">Loading OneCompiler…</div>
 <script>
 (function () {
-  var frame = document.getElementById('oc'), wait = document.getElementById('wait');
-  var NAMES = { python: 'main.py', javascript: 'index.js', java: 'Main.java', c: 'main.c', cpp: 'main.cpp', html: 'index.html' };
-  var EXT = { py: 'python', js: 'javascript', java: 'java', c: 'c', cpp: 'cpp', html: 'html' };
-  var language = '', ready = false, queue = [], latest = null;
+  'use strict';
 
-  function load(lang) {
-    language = lang; ready = false; latest = null; wait.hidden = false;
-    frame.src = 'https://onecompiler.com/embed/' + encodeURIComponent(lang) + '?listenToEvents=true&codeChangeEvent=true';
-  }
-  function post(message) { frame.contentWindow.postMessage(message, '*'); }
-  frame.addEventListener('load', function () {
-    if (!language) return;
-    var loaded = frame.src;
-    // The editor keeps starting up after "load", so hold the work a little.
-    setTimeout(function () {
-      if (frame.src !== loaded) return;
-      ready = true; wait.hidden = true;
-      queue.splice(0).forEach(function (job) { job(); });
-    }, 3000);
-  });
-  function whenReady(job) { if (ready) job(); else queue.push(job); }
+  var frame = document.getElementById('oc');
+  var wait = document.getElementById('wait');
+  var NAMES = {
+    python: 'main.py', javascript: 'index.js', typescript: 'index.ts',
+    java: 'Main.java', c: 'main.c', cpp: 'main.cpp', csharp: 'Program.cs',
+    go: 'main.go', rust: 'main.rs', ruby: 'main.rb', php: 'index.php',
+    swift: 'main.swift', kotlin: 'Main.kt', r: 'main.r', scala: 'main.scala',
+    html: 'index.html', css: 'style.css', sql: 'main.sql', bash: 'main.sh'
+  };
+  var EXT = {
+    py: 'python', js: 'javascript', mjs: 'javascript', cjs: 'javascript',
+    ts: 'typescript', java: 'java', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp',
+    cs: 'csharp', go: 'go', rs: 'rust', rb: 'ruby', php: 'php',
+    swift: 'swift', kt: 'kotlin', r: 'r', scala: 'scala', html: 'html',
+    htm: 'html', css: 'css', sql: 'sql', sh: 'bash'
+  };
 
-  window.addEventListener('message', function (e) {
-    if (e.source === frame.contentWindow && e.data && e.data.language) latest = e.data;
-  });
+  var language = '';
+  var ready = false;
+  var queue = [];
+  var latest = null;
+  var loadVersion = 0;
+  var osSequence = 0;
+  var osPending = Object.create(null);
+  var isHostedByCOS = window.parent !== window;
 
-  function open(data) {
-    var files = data.files || null;
-    var name = data.fileName || (data.uri ? String(data.uri).split('/').pop() : '');
-    var text = typeof data.content === 'string' ? data.content : data.code;
-    var lang = data.language || EXT[name.split('.').pop().toLowerCase()] || language || 'python';
-    if (!files && typeof text === 'string') files = [{ name: name || NAMES[lang] || 'main.txt', content: text }];
-    if (lang !== language) load(lang);
-    if (files) whenReady(function () {
-      latest = { language: lang, files: files };
-      post({ eventType: 'populateCode', language: lang, files: files });
+  // Remote HTTPS applications do not receive COS's injected srcdoc shim.
+  // This small bridge implements the same registry/intent-ready message contract.
+  function osCall(method, args) {
+    if (!isHostedByCOS) return Promise.reject(new Error('Cardhollow OS bridge is unavailable.'));
+    var id = ++osSequence;
+    return new Promise(function (resolve, reject) {
+      var timer = window.setTimeout(function () {
+        if (!osPending[id]) return;
+        delete osPending[id];
+        reject(new Error('Cardhollow did not respond to ' + method + '.'));
+      }, 15000);
+      osPending[id] = function (message) {
+        window.clearTimeout(timer);
+        var result = message.result;
+        if (result && result.__cardhollowError) reject(new Error(result.message || 'Cardhollow request failed.'));
+        else resolve(result);
+      };
+      window.parent.postMessage({ ch: 'registry', id: id, method: method, args: Array.isArray(args) ? args : [] }, '*');
     });
   }
 
-  window.addEventListener('cardhollow:intent', function (event) {
-    var intent = event.detail || {}, data = intent.data || {}, action = intent.action;
-    function answer(code, value) {
-      if (intent.requestId) Cardhollow.finishActivity(intent.requestId, { resultCode: code, data: value });
-    }
-    if (data.error) return answer('ERROR', data.error);
-    if (action === 'GET_CODE') return whenReady(function () { answer(latest ? 'OK' : 'EMPTY', latest); });
-    open(data);
-    if (action === 'RUN_CODE') whenReady(function () { setTimeout(function () { post({ eventType: 'triggerRun' }); }, 500); });
-    whenReady(function () { answer('OK', { language: language, sent: true }); });
+  var Cardhollow = Object.freeze({
+    isolated: true,
+    registerActivity: function (activity) { return osCall('registerActivity', [activity]); },
+    unregisterActivity: function (name) { return osCall('unregisterActivity', [name]); },
+    finishActivity: function (requestId, result) { return osCall('finishActivity', [requestId, result]); },
+    startActivity: function (intent) { return osCall('startActivity', [intent]); }
+  });
+  window.Cardhollow = Cardhollow;
+
+  function postToEditor(message) {
+    if (!frame.contentWindow) return;
+    frame.contentWindow.postMessage(message, '*');
+  }
+
+  function load(lang) {
+    lang = String(lang || 'python').trim().toLowerCase();
+    if (!lang) lang = 'python';
+    language = lang;
+    ready = false;
+    latest = null;
+    queue = [];
+    wait.hidden = false;
+    var version = ++loadVersion;
+    frame.src = 'https://onecompiler.com/embed/' + encodeURIComponent(lang) + '?listenToEvents=true&codeChangeEvent=true';
+    return version;
+  }
+
+  frame.addEventListener('load', function () {
+    if (!language) return;
+    var version = loadVersion;
+    var loadedSrc = frame.src;
+    // OneCompiler continues initializing its editor after the iframe load event.
+    window.setTimeout(function () {
+      if (version !== loadVersion || frame.src !== loadedSrc) return;
+      ready = true;
+      wait.hidden = true;
+      var jobs = queue.splice(0);
+      jobs.forEach(function (job) {
+        try { job(); } catch (error) { console.error('OneCompiler queued action failed:', error); }
+      });
+    }, 2500);
   });
 
-  if (window.Cardhollow && Cardhollow.registerActivity) {
-    Cardhollow.registerActivity({ name: 'OpenCompiler', actions: ['OPEN_COMPILER', 'RUN_CODE', 'GET_CODE'], mimeTypes: ['*/*'], priority: 50 })
-      .catch(function (error) { console.error(error); });
+  function whenReady(job) {
+    if (ready) job();
+    else queue.push(job);
   }
+
+  function captureEditorMessage(event) {
+    if (event.source !== frame.contentWindow || !event.data || typeof event.data !== 'object') return;
+    if (event.data.language) latest = event.data;
+  }
+
+  function languageFromName(name) {
+    var clean = String(name || '').split(/[?#]/)[0].split('/').pop();
+    var dot = clean.lastIndexOf('.');
+    return dot >= 0 ? EXT[clean.slice(dot + 1).toLowerCase()] || '' : '';
+  }
+
+  function answerIntent(intent, resultCode, resultData) {
+    if (!intent || !intent.requestId) return;
+    Cardhollow.finishActivity(intent.requestId, { resultCode: resultCode, data: resultData }).catch(function (error) {
+      console.warn('Could not finish OneCompiler activity:', error);
+    });
+  }
+
+  function openCode(data, shouldRun) {
+    data = data && typeof data === 'object' ? data : {};
+    var files = Array.isArray(data.files) ? data.files : null;
+    var fileName = data.fileName || (data.uri ? String(data.uri).split(/[?#]/)[0].split('/').pop() : '');
+    var code = typeof data.content === 'string' ? data.content : data.code;
+    var lang = String(data.language || languageFromName(fileName) || language || 'python').toLowerCase();
+
+    if (!files && typeof code === 'string') {
+      files = [{ name: fileName || NAMES[lang] || 'main.txt', content: code }];
+    }
+
+    if (lang !== language) load(lang);
+
+    if (files) {
+      whenReady(function () {
+        latest = { language: lang, files: files };
+        postToEditor({ eventType: 'populateCode', language: lang, files: files });
+        if (shouldRun || data.run === true) {
+          window.setTimeout(function () { postToEditor({ eventType: 'triggerRun' }); }, 500);
+        }
+      });
+    } else if (shouldRun || data.run === true) {
+      whenReady(function () {
+        window.setTimeout(function () { postToEditor({ eventType: 'triggerRun' }); }, 500);
+      });
+    }
+  }
+
+  function handleIntent(intent) {
+    intent = intent && typeof intent === 'object' ? intent : {};
+    var action = String(intent.action || '').toUpperCase();
+    var data = intent.data && typeof intent.data === 'object' ? intent.data : {};
+
+    if (data.error) {
+      answerIntent(intent, 'ERROR', data.error);
+      console.error('OneCompiler activity received an error:', data.error);
+      return;
+    }
+
+    if (action === 'GET_CODE') {
+      answerIntent(intent, latest ? 'OK' : 'EMPTY', latest);
+      return;
+    }
+
+    if (action === 'OPEN_COMPILER' || action === 'RUN_CODE' || action === 'OPEN' || action === 'VIEW' || action === 'EDIT') {
+      openCode(data, action === 'RUN_CODE');
+      whenReady(function () {
+        answerIntent(intent, 'OK', { language: language, loaded: true });
+      });
+      return;
+    }
+
+    answerIntent(intent, 'ERROR', 'Unsupported OneCompiler action: ' + action);
+  }
+
+  // Listen for COS messages and OneCompiler editor events.
+  window.addEventListener('message', function (event) {
+    captureEditorMessage(event);
+
+    if (!isHostedByCOS || event.source !== window.parent || !event.data || typeof event.data !== 'object') return;
+    var message = event.data;
+
+    // Replies for Cardhollow registry calls have { id, result }.
+    if (message.id != null && osPending[message.id]) {
+      var complete = osPending[message.id];
+      delete osPending[message.id];
+      complete(message);
+      return;
+    }
+
+    // COS delivers intents over postMessage to isolated remote applications.
+    if (message.ch === 'intent' && message.intent) {
+      handleIntent(message.intent);
+    }
+  });
+
+  // Register the activity with the hosting COS application, then announce that
+  // this remote frame can receive intents. COS queues intents until this signal.
+  function registerWithCOS() {
+    if (!isHostedByCOS) return;
+    Cardhollow.registerActivity({
+      name: 'OneCompiler',
+      actions: ['OPEN_COMPILER', 'RUN_CODE', 'GET_CODE', 'OPEN', 'VIEW', 'EDIT'],
+      mimeTypes: ['*/*'],
+      priority: 50
+    }).then(function (activity) {
+      console.info('OneCompiler activity registered:', activity);
+    }).catch(function (error) {
+      console.error('OneCompiler activity registration failed:', error);
+    }).finally(function () {
+      // Must be sent even if registration fails: explicit component launches
+      // can still target this app, and should not remain queued forever.
+      window.parent.postMessage({ ch: 'intent-ready' }, '*');
+    });
+  }
+
+  registerWithCOS();
   load('python');
 })();
 </script>
