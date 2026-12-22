@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OneCompiler</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 14px system-ui; }
+  iframe { display: block; width: 100%; height: 100%; border: 0; }
+  #wait { position: fixed; inset: 0; display: grid; place-items: center; background: #1b1b1b; color: #eee; }
+  #wait[hidden] { display: none; }
+</style>
+</head>
+<body>
+<iframe id="oc" title="OneCompiler" allow="clipboard-read; clipboard-write"></iframe>
+<div id="wait">Loading OneCompiler…</div>
+<script>
+(function () {
+  var frame = document.getElementById('oc'), wait = document.getElementById('wait');
+  var NAMES = { python: 'main.py', javascript: 'index.js', java: 'Main.java', c: 'main.c', cpp: 'main.cpp', html: 'index.html' };
+  var EXT = { py: 'python', js: 'javascript', java: 'java', c: 'c', cpp: 'cpp', html: 'html' };
+  var language = '', ready = false, queue = [], latest = null;
+
+  function load(lang) {
+    language = lang; ready = false; latest = null; wait.hidden = false;
+    frame.src = 'https://onecompiler.com/embed/' + encodeURIComponent(lang) + '?listenToEvents=true&codeChangeEvent=true';
+  }
+  function post(message) { frame.contentWindow.postMessage(message, '*'); }
+  frame.addEventListener('load', function () {
+    if (!language) return;
+    var loaded = frame.src;
+    // The editor keeps starting up after "load", so hold the work a little.
+    setTimeout(function () {
+      if (frame.src !== loaded) return;
+      ready = true; wait.hidden = true;
+      queue.splice(0).forEach(function (job) { job(); });
+    }, 3000);
+  });
+  function whenReady(job) { if (ready) job(); else queue.push(job); }
+
+  window.addEventListener('message', function (e) {
+    if (e.source === frame.contentWindow && e.data && e.data.language) latest = e.data;
+  });
+
+  function open(data) {
+    var files = data.files || null;
+    var name = data.fileName || (data.uri ? String(data.uri).split('/').pop() : '');
+    var text = typeof data.content === 'string' ? data.content : data.code;
+    var lang = data.language || EXT[name.split('.').pop().toLowerCase()] || language || 'python';
+    if (!files && typeof text === 'string') files = [{ name: name || NAMES[lang] || 'main.txt', content: text }];
+    if (lang !== language) load(lang);
+    if (files) whenReady(function () {
+      latest = { language: lang, files: files };
+      post({ eventType: 'populateCode', language: lang, files: files });
+    });
+  }
+
+  window.addEventListener('cardhollow:intent', function (event) {
+    var intent = event.detail || {}, data = intent.data || {}, action = intent.action;
+    function answer(code, value) {
+      if (intent.requestId) Cardhollow.finishActivity(intent.requestId, { resultCode: code, data: value });
+    }
+    if (data.error) return answer('ERROR', data.error);
+    if (action === 'GET_CODE') return whenReady(function () { answer(latest ? 'OK' : 'EMPTY', latest); });
+    open(data);
+    if (action === 'RUN_CODE') whenReady(function () { setTimeout(function () { post({ eventType: 'triggerRun' }); }, 500); });
+    whenReady(function () { answer('OK', { language: language, sent: true }); });
+  });
+
+  if (window.Cardhollow && Cardhollow.registerActivity) {
+    Cardhollow.registerActivity({ name: 'OpenCompiler', actions: ['OPEN_COMPILER', 'RUN_CODE', 'GET_CODE'], mimeTypes: ['*/*'], priority: 50 })
+      .catch(function (error) { console.error(error); });
+  }
+  load('python');
+})();
+</script>
+</body>
+</html>
