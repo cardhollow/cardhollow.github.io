@@ -9,17 +9,46 @@
   #oc { display: block; width: 100%; height: 100%; border: 0; }
   #wait { position: fixed; inset: 0; display: grid; place-items: center; background: #1b1b1b; color: #eee; z-index: 2; }
   #wait[hidden] { display: none; }
+  #activityToast {
+    position: fixed;
+    top: 18px;
+    left: 50%;
+    transform: translate(-50%, -12px);
+    z-index: 99999;
+    max-width: min(92vw, 520px);
+    padding: 11px 16px;
+    border: 1px solid rgba(255,255,255,.18);
+    border-radius: 10px;
+    background: rgba(28, 28, 32, .96);
+    color: #fff;
+    box-shadow: 0 8px 28px rgba(0,0,0,.38);
+    font: 600 14px/1.35 system-ui, sans-serif;
+    text-align: center;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity .16s ease, transform .16s ease, visibility .16s;
+    overflow-wrap: anywhere;
+  }
+  #activityToast.show {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, 0);
+  }
 </style>
 </head>
 <body>
 <iframe id="oc" title="OneCompiler" allow="clipboard-read; clipboard-write"></iframe>
 <div id="wait">Loading OneCompiler…</div>
+<div id="activityToast" role="status" aria-live="polite"></div>
 <script>
 (function () {
   'use strict';
 
   var frame = document.getElementById('oc');
   var wait = document.getElementById('wait');
+  var activityToast = document.getElementById('activityToast');
+  var toastTimer = 0;
   var NAMES = {
     python: 'main.py', javascript: 'index.js', typescript: 'index.ts',
     java: 'Main.java', c: 'main.c', cpp: 'main.cpp', csharp: 'Program.cs',
@@ -73,6 +102,15 @@
     startActivity: function (intent) { return osCall('startActivity', [intent]); }
   });
   window.Cardhollow = Cardhollow;
+
+  function showActivityToast(message) {
+    activityToast.textContent = message;
+    activityToast.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () {
+      activityToast.classList.remove('show');
+    }, 3200);
+  }
 
   function postToEditor(message) {
     if (!frame.contentWindow) return;
@@ -164,6 +202,10 @@
     var action = String(intent.action || '').toUpperCase();
     var data = intent.data && typeof intent.data === 'object' ? intent.data : {};
 
+    // Show this before processing anything. It confirms that COS delivered the
+    // activity even if loading code, running OneCompiler, or replying later fails.
+    showActivityToast('Activity received: ' + (action || '(no action)'));
+
     if (data.error) {
       answerIntent(intent, 'ERROR', data.error);
       console.error('OneCompiler activity received an error:', data.error);
@@ -202,9 +244,17 @@
     }
 
     // COS delivers intents over postMessage to isolated remote applications.
-    if (message.ch === 'intent' && message.intent) {
+    // Remote HTTPS apps receive the raw parent message. Opaque-origin srcdoc
+    // apps receive the same message through the injected shim's custom event.
+    if (message.ch === 'intent' && message.intent && window.location.origin !== 'null') {
       handleIntent(message.intent);
     }
+  });
+
+  // Also support the direct custom-event route used by trusted/local app shims.
+  // Remote URL apps normally receive the postMessage route above.
+  window.addEventListener('cardhollow:intent', function (event) {
+    handleIntent(event.detail || {});
   });
 
   // Register the activity with the hosting COS application, then announce that
